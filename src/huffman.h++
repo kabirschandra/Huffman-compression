@@ -9,7 +9,12 @@
 #include <unordered_map>
 #include <cstdint>
 #include <tuple>
-
+#include <sstream>
+#include <fstream>
+#include <filesystem>
+#include <cereal/archives/binary.hpp>
+#include <cereal/types/vector.hpp>
+#include <cereal/types/string.hpp>
 
 
 class Huffman {
@@ -257,6 +262,132 @@ class Huffman {
         return decoded;
     }
 
+
+    static bool compress_file(const std::string &fileInName, const std::string &fileOutName) {
+
+        std::ifstream fileIn(fileInName, std::ios::binary);
+        if(!fileIn.is_open()) {
+            return false;
+        }
+
+        std::ofstream fileOut(fileOutName, std::ios::binary);
+        if(!fileOut.is_open()) {
+            return false;
+        }
+
+
+        std::ostringstream buffer;
+        buffer << fileIn.rdbuf();
+        std::string uncompressedStr = buffer.str();
+
+
+        std::vector<uint8_t> uncompressedBytes(uncompressedStr.begin(), uncompressedStr.end());
+        auto [frequencies, symbols] = Huffman::generate_frequencies_symbols(uncompressedBytes);
+        auto tree = Huffman::build_tree(frequencies, symbols);
+        auto table = Huffman::build_codes_table(tree);
+
+
+        //Convert bytes to string again then write
+        std::vector<bool> compressedBytesBool = Huffman::encode(uncompressedBytes, table);
+        std::vector<uint8_t> compressedBytes;
+        compressedBytes.reserve(compressedBytesBool.size() / 8);
+        size_t nBits = compressedBytesBool.size();
+        size_t j = 0;
+        uint8_t current = 0;
+        for(size_t i = 0; i < compressedBytesBool.size(); i++) {
+
+            if(i != 0 && i % 8 == 0) { //New byte needed
+                compressedBytes.push_back(current);
+                j = 0;
+                current = 0;
+            }
+
+            if(compressedBytesBool[i] == true) {
+                current |= (1U << j);
+            } else {
+                current &= ~(1U << j);
+            }
+
+            j++;
+        }
+        if(j != 0) {
+            compressedBytes.push_back(current);
+        }
+
+        {
+            cereal::BinaryOutputArchive archive(fileOut);
+            archive(frequencies, symbols, nBits);
+            archive(compressedBytes);
+        }
+
+        fileIn.close();
+        fileOut.close();
+
+        auto uncompressedSize = std::filesystem::file_size(fileInName); 
+        auto compressedSize = std::filesystem::file_size(fileOutName);
+        auto frequencySize = frequencies.size() * 8;
+        auto symbolSize = symbols.size() * 8;
+
+        std::cout << 
+            "Compression statistics (bytes): \n" <<
+            "Uncompressed size: " << uncompressedSize << "\n" <<
+            "Compressed size: " << compressedSize << "\n" <<
+            "\tFrequency table size: " << frequencySize << "\n" <<
+            "\tSymbol table size: " << symbolSize << "\n" <<
+            "Compression percentage: %" << 100.0f - (100.0f * static_cast<float>(compressedSize) / static_cast<float>(uncompressedSize)) << "\n";
+        
+
+        return true;
+    }
+
+
+    static bool decompress_file(const std::string &fileInName, const std::string &fileOutName) {
+        std::ifstream fileIn(fileInName, std::ios::binary);
+        if(!fileIn.is_open()) {
+            return false;
+        }
+
+        std::ofstream fileOut(fileOutName, std::ios::binary);
+        if(!fileOut.is_open()) {
+            return false;
+        }
+
+        std::vector<uint8_t> symbols;
+        std::vector<size_t> frequencies;
+        std::vector<uint8_t> compressedBytes;
+        size_t nBits;
+
+        {
+            cereal::BinaryInputArchive archive(fileIn);
+            archive(frequencies, symbols, nBits);
+            archive(compressedBytes);
+        }
+
+        std::vector<bool> compressedBytesBool;
+        for(uint8_t b : compressedBytes) {
+            for(size_t i = 0; i < 8; i++) {
+                if(b & (1U << i)) {
+                    compressedBytesBool.push_back(true);
+                } else {
+                    compressedBytesBool.push_back(false);
+                }
+            }
+
+        }
+
+        compressedBytesBool.resize(nBits);
+
+        auto tree = Huffman::build_tree(frequencies, symbols);
+        std::vector<uint8_t> uncompressedBytes = Huffman::decode(compressedBytesBool, tree);
+
+
+        fileOut.write(reinterpret_cast<const char*>(uncompressedBytes.data()), uncompressedBytes.size());
+
+        fileIn.close();
+        fileOut.close();
+        return true;
+    }
+    
 };
 
 
